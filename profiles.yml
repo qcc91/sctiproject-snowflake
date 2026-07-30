@@ -1,0 +1,27 @@
+sctiproject_snowflake:
+  target: dev
+
+  outputs:
+    dev:
+      type: snowflake
+      database: SCTIPROJECT_SNOWFLAKE
+      schema: DEV
+      warehouse: COMPUTE_WH
+      role: SNOWFLAKE_DBT_DEV_ROLE
+      threads: 4
+
+    ci:
+      type: snowflake
+      database: SCTIPROJECT_SNOWFLAKE
+      schema: CI
+      warehouse: COMPUTE_WH
+      role: SNOWFLAKE_DBT_CI_ROLE
+      threads: 4
+
+    prod:
+      type: snowflake
+      database: SCTIPROJECT_SNOWFLAKE
+      schema: PROD
+      warehouse: COMPUTE_WH
+      role: SNOWFLAKE_DBT_PROD_ROLE
+      threads: 4
