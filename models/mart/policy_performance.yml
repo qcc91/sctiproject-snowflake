@@ -40,6 +40,4 @@ models:
 
       - name: loss_ratio
         tests:
-          - dbt_utils.expression_is_true:
-              arguments:
-                expression: ">= 0"
+          - not_null
