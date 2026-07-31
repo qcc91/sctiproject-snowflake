@@ -1,0 +1,137 @@
+name: Snowflake dbt CI
+
+run-name: >
+  dbt CI - PR #${{ github.event.pull_request.number || 'manual' }}
+  by ${{ github.actor }}
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: dbt-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dbt-ci:
+    name: Deploy, build and test CI project
+    runs-on: ubuntu-latest
+
+    # 必须与 GitHub Environment 和 Snowflake OIDC subject 一致
+    environment: ci
+
+    env:
+      SNOWFLAKE_CLI_FEATURES_ENABLE_DBT: "true"
+
+      # OIDC connection
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: SCTI_GITHUB_CI_USER
+      SNOWFLAKE_ROLE: SNOWFLAKE_DBT_CI_ROLE
+      SNOWFLAKE_WAREHOUSE: COMPUTE_WH
+
+      # 不在 job 级别设置 SNOWFLAKE_SCHEMA，
+      # 因为 CI schema 在 workflow 中自动创建
+      SNOWFLAKE_DATABASE: ${{ vars.SNOWFLAKE_DATABASE }}
+      SNOWFLAKE_CI_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+
+      DBT_PROJECT_OBJECT: SCTI_DBT_CI
+      DBT_RUNTIME_VERSION: "2.0.0-preview.175"
+
+    steps:
+      - name: Check out pull request code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate required dbt project files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f dbt_project.yml || {
+            echo "ERROR: dbt_project.yml was not found."
+            exit 1
+          }
+
+          test -f profiles.yml || {
+            echo "ERROR: profiles.yml was not found."
+            exit 1
+          }
+
+          echo "Required dbt project files were found."
+
+      - name: Install Snowflake CLI with OIDC
+        uses: snowflakedb/snowflake-actions@v3
+        with:
+          use-oidc: true
+          cli-version: "3.21"
+
+      - name: Display Snowflake CLI version
+        shell: bash
+        run: |
+          snow --version
+
+      - name: Test Snowflake connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          snow connection test -x
+
+      - name: Create CI deployment schema
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          snow sql -x -q "
+            CREATE SCHEMA IF NOT EXISTS
+              ${SNOWFLAKE_DATABASE}.${SNOWFLAKE_CI_SCHEMA}
+            COMMENT = 'Schema containing CI dbt project objects';
+          "
+
+      - name: Deploy CI dbt project object
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          snow dbt deploy "${DBT_PROJECT_OBJECT}" \
+            --source . \
+            --default-target ci \
+            --dbt-version "${DBT_RUNTIME_VERSION}" \
+            -x
+
+      - name: Describe deployed CI project
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          snow dbt describe "${DBT_PROJECT_OBJECT}" -x
+
+      - name: Build models and run dbt tests
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          snow dbt execute \
+            --dbt-version "${DBT_RUNTIME_VERSION}" \
+            -x \
+            "${DBT_PROJECT_OBJECT}" \
+            build \
+            --target ci
