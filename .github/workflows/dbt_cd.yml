@@ -1,0 +1,91 @@
+name: Snowflake dbt CD
+
+run-name: >
+  dbt Production Deployment -
+  ${{ github.sha }} by ${{ github.actor }}
+
+on:
+  push:
+    branches:
+      - main
+
+  # 允许在 GitHub Actions 页面手动部署
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+# 防止两个生产部署同时执行
+concurrency:
+  group: dbt-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  dbt-cd:
+    name: Deploy production dbt project
+    runs-on: ubuntu-latest
+
+    # 需要在 GitHub Settings → Environments 中创建 prod
+    # 可进一步为 prod environment 配置人工审批
+    environment: prod
+
+    env:
+      # 开启 Snowflake CLI 的 dbt project 功能
+      SNOWFLAKE_CLI_FEATURES_ENABLE_DBT: "true"
+
+      # GitHub Repository Secret
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+
+      # GitHub Repository Variables
+      SNOWFLAKE_DATABASE: ${{ vars.SNOWFLAKE_DATABASE }}
+      SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_PROD_SCHEMA }}
+
+      # Snowflake 中的生产 dbt project object 名称
+      DBT_PROJECT_OBJECT: SCTI_DBT_PROD
+
+    steps:
+      - name: Check out main branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate required dbt project files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f dbt_project.yml || {
+            echo "ERROR: dbt_project.yml was not found."
+            exit 1
+          }
+
+          test -f profiles.yml || {
+            echo "ERROR: profiles.yml was not found."
+            exit 1
+          }
+
+          echo "Required dbt project files were found."
+
+      - name: Install Snowflake CLI with OIDC
+        uses: snowflakedb/snowflake-actions@v3
+        with:
+          use-oidc: true
+          cli-version: "3.16"
+
+      - name: Display Snowflake CLI version
+        run: snow --version
+
+      - name: Test Snowflake connection
+        run: snow connection test -x
+
+      - name: Deploy production dbt project object
+        run: |
+          snow dbt deploy "${DBT_PROJECT_OBJECT}" \
+            --source . \
+            --default-target prod \
+            -x
+
+      - name: Describe deployed production project
+        run: |
+          snow dbt describe "${DBT_PROJECT_OBJECT}" -x

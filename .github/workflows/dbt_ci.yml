@@ -1,0 +1,105 @@
+name: Snowflake dbt CI
+
+run-name: >
+  dbt CI - PR #${{ github.event.pull_request.number }}
+  by ${{ github.actor }}
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+  # 允许在 GitHub Actions 页面手动运行
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+# 同一个 PR 有新提交时，取消旧的 CI 运行
+concurrency:
+  group: dbt-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dbt-ci:
+    name: Deploy, build and test CI project
+    runs-on: ubuntu-latest
+
+    # 需要在 GitHub Settings → Environments 中创建 ci
+    # Snowflake OIDC user 的 SUBJECT 也必须与该 environment 对应
+    environment: ci
+
+    env:
+      # 开启 Snowflake CLI 的 dbt project 功能
+      SNOWFLAKE_CLI_FEATURES_ENABLE_DBT: "true"
+
+      # GitHub Repository Secret
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+
+      # GitHub Repository Variables
+      SNOWFLAKE_DATABASE: ${{ vars.SNOWFLAKE_DATABASE }}
+      SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+
+      # Snowflake 中的 CI dbt project object 名称
+      DBT_PROJECT_OBJECT: SCTI_DBT_CI
+
+    steps:
+      - name: Check out pull request code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate required dbt project files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f dbt_project.yml || {
+            echo "ERROR: dbt_project.yml was not found."
+            exit 1
+          }
+
+          test -f profiles.yml || {
+            echo "ERROR: profiles.yml was not found."
+            exit 1
+          }
+
+          echo "Required dbt project files were found."
+
+      - name: Install Snowflake CLI with OIDC
+        uses: snowflakedb/snowflake-actions@v3
+        with:
+          use-oidc: true
+          cli-version: "3.16"
+
+      - name: Display Snowflake CLI version
+        run: snow --version
+
+      - name: Test Snowflake connection
+        run: snow connection test -x
+
+      - name: Deploy CI dbt project object
+        run: |
+          snow dbt deploy "${DBT_PROJECT_OBJECT}" \
+            --source . \
+            --default-target ci \
+            -x
+
+      - name: Build models and run dbt tests
+        run: |
+          snow dbt execute \
+            -x \
+            "${DBT_PROJECT_OBJECT}" \
+            build \
+            --target ci
+
+      - name: Describe deployed CI project
+        if: always()
+        run: |
+          snow dbt describe "${DBT_PROJECT_OBJECT}" -x || true
