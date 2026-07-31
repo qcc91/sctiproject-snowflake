@@ -57,9 +57,10 @@ transformed as (
         claim_amount,
         approved_amount,
 
-        approved_amount
-            / nullif(claim_amount, 0)
-            as approval_ratio,
+        coalesce(
+            approved_amount / nullif(claim_amount, 0),
+            0
+        ) as approval_ratio,
 
         case
             when approved_amount = claim_amount then true
