@@ -24,23 +24,25 @@ jobs:
     name: Deploy and build production dbt project
     runs-on: ubuntu-latest
 
-    # 必须与 GitHub Environment 和 OIDC subject 中的 prod 一致
+    # 必须与 GitHub Environment 和 Snowflake OIDC subject 一致
     environment: prod
 
     env:
       SNOWFLAKE_CLI_FEATURES_ENABLE_DBT: "true"
 
-      # OIDC 连接信息
+      # OIDC connection
       SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
       SNOWFLAKE_USER: SCTI_GITHUB_PROD_USER
       SNOWFLAKE_ROLE: SNOWFLAKE_DBT_PROD_ROLE
       SNOWFLAKE_WAREHOUSE: COMPUTE_WH
 
-      # 同样故意不在 job 级别设置 SNOWFLAKE_SCHEMA
+      # 不在 job 级别设置 SNOWFLAKE_SCHEMA，
+      # 因为 PROD schema 在 workflow 中自动创建
       SNOWFLAKE_DATABASE: ${{ vars.SNOWFLAKE_DATABASE }}
       SNOWFLAKE_PROD_SCHEMA: ${{ vars.SNOWFLAKE_PROD_SCHEMA }}
 
       DBT_PROJECT_OBJECT: SCTI_DBT_PROD
+      DBT_RUNTIME_VERSION: "2.0.0-preview.175"
 
     steps:
       - name: Check out main branch
@@ -69,13 +71,18 @@ jobs:
         uses: snowflakedb/snowflake-actions@v3
         with:
           use-oidc: true
-          cli-version: "3.16"
+          cli-version: "3.21"
 
       - name: Display Snowflake CLI version
-        run: snow --version
+        shell: bash
+        run: |
+          snow --version
 
       - name: Test Snowflake connection
-        run: snow connection test -x
+        shell: bash
+        run: |
+          set -euo pipefail
+          snow connection test -x
 
       - name: Create production deployment schema
         shell: bash
@@ -98,7 +105,17 @@ jobs:
           snow dbt deploy "${DBT_PROJECT_OBJECT}" \
             --source . \
             --default-target prod \
+            --dbt-version "${DBT_RUNTIME_VERSION}" \
             -x
+
+      - name: Describe deployed production project
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_PROD_SCHEMA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          snow dbt describe "${DBT_PROJECT_OBJECT}" -x
 
       - name: Build production models and run tests
         env:
@@ -108,6 +125,7 @@ jobs:
           set -euo pipefail
 
           snow dbt execute \
+            --dbt-version "${DBT_RUNTIME_VERSION}" \
             -x \
             "${DBT_PROJECT_OBJECT}" \
             build \

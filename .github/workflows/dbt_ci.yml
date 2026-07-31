@@ -29,25 +29,25 @@ jobs:
     name: Deploy, build and test CI project
     runs-on: ubuntu-latest
 
-    # 必须与 GitHub Environment 和 OIDC subject 中的 ci 一致
+    # 必须与 GitHub Environment 和 Snowflake OIDC subject 一致
     environment: ci
 
     env:
-      # 启用 Snowflake CLI 的 dbt project 功能
       SNOWFLAKE_CLI_FEATURES_ENABLE_DBT: "true"
 
-      # OIDC 连接信息
+      # OIDC connection
       SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
       SNOWFLAKE_USER: SCTI_GITHUB_CI_USER
       SNOWFLAKE_ROLE: SNOWFLAKE_DBT_CI_ROLE
       SNOWFLAKE_WAREHOUSE: COMPUTE_WH
 
-      # 注意：这里故意不设置 SNOWFLAKE_SCHEMA
-      # 否则 CI Schema 尚未创建时，connection test 会直接失败
+      # 不在 job 级别设置 SNOWFLAKE_SCHEMA，
+      # 因为 CI schema 在 workflow 中自动创建
       SNOWFLAKE_DATABASE: ${{ vars.SNOWFLAKE_DATABASE }}
       SNOWFLAKE_CI_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
 
       DBT_PROJECT_OBJECT: SCTI_DBT_CI
+      DBT_RUNTIME_VERSION: "2.0.0-preview.175"
 
     steps:
       - name: Check out pull request code
@@ -76,13 +76,18 @@ jobs:
         uses: snowflakedb/snowflake-actions@v3
         with:
           use-oidc: true
-          cli-version: "3.16"
+          cli-version: "3.21"
 
       - name: Display Snowflake CLI version
-        run: snow --version
+        shell: bash
+        run: |
+          snow --version
 
       - name: Test Snowflake connection
-        run: snow connection test -x
+        shell: bash
+        run: |
+          set -euo pipefail
+          snow connection test -x
 
       - name: Create CI deployment schema
         shell: bash
@@ -97,7 +102,6 @@ jobs:
 
       - name: Deploy CI dbt project object
         env:
-          # 从这一步开始，CI Schema 已存在，可以作为默认上下文
           SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
         shell: bash
         run: |
@@ -106,7 +110,17 @@ jobs:
           snow dbt deploy "${DBT_PROJECT_OBJECT}" \
             --source . \
             --default-target ci \
+            --dbt-version "${DBT_RUNTIME_VERSION}" \
             -x
+
+      - name: Describe deployed CI project
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          snow dbt describe "${DBT_PROJECT_OBJECT}" -x
 
       - name: Build models and run dbt tests
         env:
@@ -116,6 +130,7 @@ jobs:
           set -euo pipefail
 
           snow dbt execute \
+            --dbt-version "${DBT_RUNTIME_VERSION}" \
             -x \
             "${DBT_PROJECT_OBJECT}" \
             build \
