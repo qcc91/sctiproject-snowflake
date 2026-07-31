@@ -3,7 +3,7 @@ version: 2
 sources:
   - name: raw
     description: "Raw data ingested from SQL Server ODS into Snowflake."
-    database: SCTIPROJECT_CLOUD
+    database: SCTIPROJECT_SNOWFLAKE
     schema: RAW
 
     tables:
