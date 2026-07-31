@@ -1,7 +1,7 @@
 name: Snowflake dbt CI
 
 run-name: >
-  dbt CI - PR #${{ github.event.pull_request.number }}
+  dbt CI - PR #${{ github.event.pull_request.number || 'manual' }}
   by ${{ github.actor }}
 
 on:
@@ -14,14 +14,12 @@ on:
       - reopened
       - ready_for_review
 
-  # 允许在 GitHub Actions 页面手动运行
   workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write
 
-# 同一个 PR 有新提交时，取消旧的 CI 运行
 concurrency:
   group: dbt-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -31,22 +29,24 @@ jobs:
     name: Deploy, build and test CI project
     runs-on: ubuntu-latest
 
-    # 需要在 GitHub Settings → Environments 中创建 ci
-    # Snowflake OIDC user 的 SUBJECT 也必须与该 environment 对应
+    # 必须与 GitHub Environment 和 OIDC subject 中的 ci 一致
     environment: ci
 
     env:
-      # 开启 Snowflake CLI 的 dbt project 功能
+      # 启用 Snowflake CLI 的 dbt project 功能
       SNOWFLAKE_CLI_FEATURES_ENABLE_DBT: "true"
 
-      # GitHub Repository Secret
+      # OIDC 连接信息
       SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: SCTI_GITHUB_CI_USER
+      SNOWFLAKE_ROLE: SNOWFLAKE_DBT_CI_ROLE
+      SNOWFLAKE_WAREHOUSE: COMPUTE_WH
 
-      # GitHub Repository Variables
+      # 注意：这里故意不设置 SNOWFLAKE_SCHEMA
+      # 否则 CI Schema 尚未创建时，connection test 会直接失败
       SNOWFLAKE_DATABASE: ${{ vars.SNOWFLAKE_DATABASE }}
-      SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+      SNOWFLAKE_CI_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
 
-      # Snowflake 中的 CI dbt project object 名称
       DBT_PROJECT_OBJECT: SCTI_DBT_CI
 
     steps:
@@ -84,22 +84,39 @@ jobs:
       - name: Test Snowflake connection
         run: snow connection test -x
 
-      - name: Deploy CI dbt project object
+      - name: Create CI deployment schema
+        shell: bash
         run: |
+          set -euo pipefail
+
+          snow sql -x -q "
+            CREATE SCHEMA IF NOT EXISTS
+              ${SNOWFLAKE_DATABASE}.${SNOWFLAKE_CI_SCHEMA}
+            COMMENT = 'Schema containing CI dbt project objects';
+          "
+
+      - name: Deploy CI dbt project object
+        env:
+          # 从这一步开始，CI Schema 已存在，可以作为默认上下文
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
           snow dbt deploy "${DBT_PROJECT_OBJECT}" \
             --source . \
             --default-target ci \
             -x
 
       - name: Build models and run dbt tests
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_CI_SCHEMA }}
+        shell: bash
         run: |
+          set -euo pipefail
+
           snow dbt execute \
             -x \
             "${DBT_PROJECT_OBJECT}" \
             build \
             --target ci
-
-      - name: Describe deployed CI project
-        if: always()
-        run: |
-          snow dbt describe "${DBT_PROJECT_OBJECT}" -x || true

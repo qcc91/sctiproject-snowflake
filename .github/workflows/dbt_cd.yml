@@ -9,39 +9,37 @@ on:
     branches:
       - main
 
-  # 允许在 GitHub Actions 页面手动部署
   workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write
 
-# 防止两个生产部署同时执行
 concurrency:
   group: dbt-production-deployment
   cancel-in-progress: false
 
 jobs:
   dbt-cd:
-    name: Deploy production dbt project
+    name: Deploy and build production dbt project
     runs-on: ubuntu-latest
 
-    # 需要在 GitHub Settings → Environments 中创建 prod
-    # 可进一步为 prod environment 配置人工审批
+    # 必须与 GitHub Environment 和 OIDC subject 中的 prod 一致
     environment: prod
 
     env:
-      # 开启 Snowflake CLI 的 dbt project 功能
       SNOWFLAKE_CLI_FEATURES_ENABLE_DBT: "true"
 
-      # GitHub Repository Secret
+      # OIDC 连接信息
       SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: SCTI_GITHUB_PROD_USER
+      SNOWFLAKE_ROLE: SNOWFLAKE_DBT_PROD_ROLE
+      SNOWFLAKE_WAREHOUSE: COMPUTE_WH
 
-      # GitHub Repository Variables
+      # 同样故意不在 job 级别设置 SNOWFLAKE_SCHEMA
       SNOWFLAKE_DATABASE: ${{ vars.SNOWFLAKE_DATABASE }}
-      SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_PROD_SCHEMA }}
+      SNOWFLAKE_PROD_SCHEMA: ${{ vars.SNOWFLAKE_PROD_SCHEMA }}
 
-      # Snowflake 中的生产 dbt project object 名称
       DBT_PROJECT_OBJECT: SCTI_DBT_PROD
 
     steps:
@@ -79,13 +77,38 @@ jobs:
       - name: Test Snowflake connection
         run: snow connection test -x
 
-      - name: Deploy production dbt project object
+      - name: Create production deployment schema
+        shell: bash
         run: |
+          set -euo pipefail
+
+          snow sql -x -q "
+            CREATE SCHEMA IF NOT EXISTS
+              ${SNOWFLAKE_DATABASE}.${SNOWFLAKE_PROD_SCHEMA}
+            COMMENT = 'Schema containing production dbt project objects';
+          "
+
+      - name: Deploy production dbt project object
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_PROD_SCHEMA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
           snow dbt deploy "${DBT_PROJECT_OBJECT}" \
             --source . \
             --default-target prod \
             -x
 
-      - name: Describe deployed production project
+      - name: Build production models and run tests
+        env:
+          SNOWFLAKE_SCHEMA: ${{ vars.SNOWFLAKE_PROD_SCHEMA }}
+        shell: bash
         run: |
-          snow dbt describe "${DBT_PROJECT_OBJECT}" -x
+          set -euo pipefail
+
+          snow dbt execute \
+            -x \
+            "${DBT_PROJECT_OBJECT}" \
+            build \
+            --target prod
